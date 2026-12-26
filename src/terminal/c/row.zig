@@ -15,6 +15,14 @@ pub const SemanticPrompt = enum(c_int) {
     prompt_continuation = 2,
 };
 
+/// C: GhosttyRowLineSize
+pub const LineSize = enum(c_int) {
+    single = 0,
+    double_width = 1,
+    double_height_top = 2,
+    double_height_bottom = 3,
+};
+
 /// C: GhosttyRowData
 pub const RowData = enum(c_int) {
     invalid = 0,
@@ -51,6 +59,10 @@ pub const RowData = enum(c_int) {
     /// Output type: bool *
     dirty = 8,
 
+    /// The line size of this row.
+    /// Output type: GhosttyRowLineSize *
+    line_size = 9,
+
     _,
 
     /// Output type expected for querying the data of the given kind.
@@ -60,6 +72,7 @@ pub const RowData = enum(c_int) {
             .wrap, .wrap_continuation, .grapheme, .styled, .hyperlink => bool,
             .kitty_virtual_placeholder, .dirty => bool,
             .semantic_prompt => SemanticPrompt,
+            .line_size => LineSize,
             _ => void,
         };
     }
@@ -120,6 +133,7 @@ fn getTyped(
         .semantic_prompt => out.* = @fromBackingInt(@backingInt(row.semantic_prompt)),
         .kitty_virtual_placeholder => out.* = row.kitty_virtual_placeholder,
         .dirty => out.* = row.dirty,
+        .line_size => out.* = @fromBackingInt(@backingInt(row.line_size)),
         _ => comptime unreachable,
     }
 
@@ -142,6 +156,15 @@ test "get semantic_prompt" {
     var sp: SemanticPrompt = .none;
     try testing.expectEqual(Result.success, get(row, .semantic_prompt, @ptrCast(&sp)));
     try testing.expectEqual(SemanticPrompt.prompt, sp);
+}
+
+test "get line_size" {
+    var zig_row: Row = @bitCast(@as(u64, 0));
+    zig_row.line_size = .double_height_bottom;
+    const row: CRow = @bitCast(zig_row);
+    var ls: LineSize = .single;
+    try testing.expectEqual(Result.success, get(row, .line_size, @ptrCast(&ls)));
+    try testing.expectEqual(LineSize.double_height_bottom, ls);
 }
 
 test "get dirty" {

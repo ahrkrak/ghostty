@@ -20,6 +20,7 @@ const sgr = @import("sgr.zig");
 const continuationpkg = @import("stream_continuation.zig");
 const UTF8Decoder = @import("UTF8Decoder.zig");
 const MouseShape = @import("mouse.zig").Shape;
+const LineSize = @import("page.zig").Row.LineSize;
 
 const log = std.log.scoped(.stream);
 
@@ -143,6 +144,7 @@ pub const Action = union(Key) {
     forward_index,
     insert_columns: usize,
     delete_columns: usize,
+    line_size: LineSize,
 
     pub const Key = lib.Enum(
         lib.target,
@@ -256,6 +258,7 @@ pub const Action = union(Key) {
             "forward_index",
             "insert_columns",
             "delete_columns",
+            "line_size",
         },
     );
 
@@ -3257,9 +3260,68 @@ pub fn Stream(comptime H: type) type {
                     );
                 },
 
-                // DECBI - Back Index
+                // DECDHL - Double Height Line, top half
+                '3' => switch (action.intermediates.len) {
+                    1 => switch (action.intermediates[0]) {
+                        '#' => self.handler.vt(.line_size, .double_height_top),
+                        else => logUnsupportedOnce(
+                            "unimplemented ESC action: {f}",
+                            .{action},
+                            action.final,
+                        ),
+                    },
+                    else => logUnsupportedOnce(
+                        "unimplemented ESC action: {f}",
+                        .{action},
+                        action.final,
+                    ),
+                },
+
+                // DECDHL - Double Height Line, bottom half
+                '4' => switch (action.intermediates.len) {
+                    1 => switch (action.intermediates[0]) {
+                        '#' => self.handler.vt(.line_size, .double_height_bottom),
+                        else => logUnsupportedOnce(
+                            "unimplemented ESC action: {f}",
+                            .{action},
+                            action.final,
+                        ),
+                    },
+                    else => logUnsupportedOnce(
+                        "unimplemented ESC action: {f}",
+                        .{action},
+                        action.final,
+                    ),
+                },
+
+                // DECSWL - Single Width Line
+                '5' => switch (action.intermediates.len) {
+                    1 => switch (action.intermediates[0]) {
+                        '#' => self.handler.vt(.line_size, .single),
+                        else => logUnsupportedOnce(
+                            "unimplemented ESC action: {f}",
+                            .{action},
+                            action.final,
+                        ),
+                    },
+                    else => logUnsupportedOnce(
+                        "unimplemented ESC action: {f}",
+                        .{action},
+                        action.final,
+                    ),
+                },
+
+                // DECBI - Back Index, or DECDWL - Double Width Line
                 '6' => switch (action.intermediates.len) {
                     0 => self.handler.vt(.back_index, {}),
+                    1 => switch (action.intermediates[0]) {
+                        '#' => self.handler.vt(.line_size, .double_width),
+                        else => {
+                            @branchHint(.unlikely);
+                            log.warn("invalid back index command: {f}", .{action});
+                            return;
+                        },
+                    },
                     else => {
                         @branchHint(.unlikely);
                         log.warn("invalid back index command: {f}", .{action});
@@ -5174,6 +5236,40 @@ test "stream: DECBI and DECFI" {
     for ("\x1B6\x1B9\x1B9") |c| s.next(c);
     try testing.expectEqual(@as(usize, 1), s.handler.back);
     try testing.expectEqual(@as(usize, 2), s.handler.forward);
+}
+
+test "stream: DECSWL, DECDWL and DECDHL" {
+    const LS = @import("page.zig").Row.LineSize;
+    const H = struct {
+        const Self = @This();
+        sizes: [4]LS = undefined,
+        len: usize = 0,
+        back: usize = 0,
+
+        pub fn vt(
+            self: *Self,
+            comptime action: Stream(Self).Action.Tag,
+            value: Stream(Self).Action.Value(action),
+        ) void {
+            switch (action) {
+                .line_size => {
+                    self.sizes[self.len] = value;
+                    self.len += 1;
+                },
+                .back_index => self.back += 1,
+                else => {},
+            }
+        }
+    };
+
+    var s: Stream(H) = .init(.{ .handler = .{} });
+    for ("\x1B#3\x1B#4\x1B#5\x1B#6\x1B6\x1B(6") |c| s.next(c);
+    try testing.expectEqual(@as(usize, 4), s.handler.len);
+    try testing.expectEqual(LS.double_height_top, s.handler.sizes[0]);
+    try testing.expectEqual(LS.double_height_bottom, s.handler.sizes[1]);
+    try testing.expectEqual(LS.single, s.handler.sizes[2]);
+    try testing.expectEqual(LS.double_width, s.handler.sizes[3]);
+    try testing.expectEqual(@as(usize, 1), s.handler.back);
 }
 
 test "stream: SCOSC" {

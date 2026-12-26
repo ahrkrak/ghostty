@@ -1895,10 +1895,12 @@ pub fn clearRows(
                 @branchHint(.likely);
 
                 // A protected clear keeps metadata, so it has nothing to do.
+                // Of the metadata, only the line size changes how the
+                // row looks.
                 if (!protected) row.* = .{
                     .cells = cells_offset,
                     .blank = true,
-                    .dirty = row.dirty,
+                    .dirty = row.dirty or row.line_size != .single,
                 };
                 continue;
             }

@@ -355,6 +355,7 @@ pub const StreamHandler = struct {
             .end_hyperlink => try self.endHyperlink(),
             .active_status_display => self.terminal.status_display = value,
             .decaln => try self.decaln(),
+            .line_size => self.terminal.setLineSize(value),
             .window_title => try self.windowTitle(value.title),
             .report_pwd => try self.reportPwd(value.url),
             .show_desktop_notification => try self.showDesktopNotification(value.title, value.body),
@@ -702,6 +703,9 @@ pub const StreamHandler = struct {
                 // reset the left/right margins.
                 self.terminal.scrolling_region.left = 0;
                 self.terminal.scrolling_region.right = self.terminal.cols - 1;
+            } else {
+                // Rows can't have a line size while margins are allowed.
+                self.terminal.resetLineSizes();
             },
 
             .alt_screen_legacy => {

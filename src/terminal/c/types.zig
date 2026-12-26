@@ -519,6 +519,7 @@ pub const type_decls = [_]TypeDecl{
     .initEnum("GhosttyRenderStateRowData", render.RowData, "GHOSTTY_RENDER_STATE_ROW_DATA_"),
     .initEnum("GhosttyRenderStateRowOption", render.RowOption, "GHOSTTY_RENDER_STATE_ROW_OPT_"),
     .initEnum("GhosttyRowData", row.RowData, "GHOSTTY_ROW_DATA_"),
+    .initEnum("GhosttyRowLineSize", row.LineSize, "GHOSTTY_ROW_LINE_SIZE_"),
     .initEnum("GhosttyRowSemanticPrompt", row.SemanticPrompt, "GHOSTTY_ROW_SEMANTIC_"),
     .initEnum("GhosttySearchData", search.Data, "GHOSTTY_SEARCH_DATA_"),
     .initEnum("GhosttySearchOption", search.Option, "GHOSTTY_SEARCH_OPT_"),

@@ -999,6 +999,7 @@ pub const Page = struct {
                 copy.grapheme = dst_row.grapheme;
                 copy.hyperlink = dst_row.hyperlink;
                 copy.styled = dst_row.styled;
+                copy.line_size = dst_row.line_size;
 
                 // Empty only if both the copied and kept parts were.
                 copy.blank = dst_row.blank and src_row.blank;
@@ -2456,7 +2457,36 @@ pub const Row = packed struct(u64) {
     /// `PageList.trimTrailingBlankRows` don't read them.
     blank: bool = false,
 
-    _padding: u22 = 0,
+    /// The DEC line size (DECSWL, DECDWL, DECDHL) of this row. A row
+    /// that isn't single width shows its cells at twice their width,
+    /// so only the left half of its columns can be used. The double
+    /// height sizes show the top or bottom half of the text.
+    ///
+    /// This changes how the row looks, so any change must mark the
+    /// row dirty.
+    line_size: LineSize = .single,
+
+    _padding: u20 = 0,
+
+    /// The size of a row's text. See `line_size`.
+    pub const LineSize = enum(u2) {
+        /// DECSWL: normal single width, single height.
+        single = 0,
+        /// DECDWL: double width, single height.
+        double_width = 1,
+        /// DECDHL: double width, double height, top half.
+        double_height_top = 2,
+        /// DECDHL: double width, double height, bottom half.
+        double_height_bottom = 3,
+
+        /// C ABI type.
+        pub const C = u8;
+
+        /// Returns this line size as a C ABI value.
+        pub fn cval(self: LineSize) LineSize.C {
+            return @backingInt(self);
+        }
+    };
 
     /// The semantic prompt state of the row. See `semantic_prompt`.
     pub const SemanticPrompt = enum(u2) {
