@@ -763,6 +763,7 @@ pub const Handler = struct {
             },
             .active_status_display => self.terminal.status_display = value,
             .decaln => try self.terminal.decaln(),
+            .line_size => self.terminal.setLineSize(value),
             .soft_reset => self.terminal.softReset(),
             .full_reset => {
                 // A reset turns off synchronized output, ending its hold.
@@ -2133,6 +2134,9 @@ pub const Handler = struct {
             .enable_left_and_right_margin => if (!enabled) {
                 self.terminal.scrolling_region.left = 0;
                 self.terminal.scrolling_region.right = self.terminal.cols - 1;
+            } else {
+                // Rows can't have a line size while margins are allowed.
+                self.terminal.resetLineSizes();
             },
 
             .alt_screen_legacy => try self.terminal.switchScreenMode(.@"47", enabled),

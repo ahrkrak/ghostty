@@ -1091,10 +1091,7 @@ fn printSliceFill(
 
         // Our right margin depends on where our cursor is now,
         // matching the logic in print().
-        const right_limit: usize = if (screen.cursor.x > self.scrolling_region.right)
-            self.cols
-        else
-            self.scrolling_region.right + 1;
+        const right_limit: usize = self.printRightLimit();
 
         // A degenerate 1-wide region can't hold a wide char; print()
         // has special handling so fall back to it.
@@ -1467,10 +1464,7 @@ fn printSliceMixed(
         // would wrap for it.
         if (cursor.pending_wrap) try self.printWrap();
 
-        const right_limit: usize = if (cursor.x > self.scrolling_region.right)
-            self.cols
-        else
-            self.scrolling_region.right + 1;
+        const right_limit: usize = self.printRightLimit();
 
         // A degenerate 1-wide region can't hold a wide char; print()
         // has special handling so leave it the row.
@@ -1921,11 +1915,8 @@ pub fn print(self: *Terminal, c: u21) !void {
     // Our right margin depends where our cursor is now. A cursor right
     // of the right margin prints up to the screen edge. Every printWrap
     // below moves the cursor to the left margin, inside the margins, so
-    // each one resets this to the right margin (as xterm's dotext does).
-    var right_limit: usize = if (self.screens.active.cursor.x > self.scrolling_region.right)
-        self.cols
-    else
-        self.scrolling_region.right + 1;
+    // each one recomputes this for the new row (as xterm's dotext does).
+    var right_limit: usize = self.printRightLimit();
 
     // Perform grapheme clustering if grapheme support is enabled (mode 2027).
     // This is MUCH slower than the normal path so the conditional below is
@@ -2041,7 +2032,7 @@ pub fn print(self: *Terminal, c: u21) !void {
 
                         self.writeCell(0, if (row_wrap) .spacer_head else .narrow);
                         try self.printWrap();
-                        right_limit = self.scrolling_region.right + 1;
+                        right_limit = self.printRightLimit();
                         self.writeCell(prev_cp, .wide);
                         if (prev_grapheme.len > 0) {
                             try self.screens.active.setGraphemes(
@@ -2193,7 +2184,7 @@ pub fn print(self: *Terminal, c: u21) !void {
     if (self.screens.active.cursor.pending_wrap) {
         if (self.modes.get(.wraparound)) {
             try self.printWrap();
-            right_limit = self.scrolling_region.right + 1;
+            right_limit = self.printRightLimit();
         } else {
             // Match xterm's consumption of a pending wrap.
             self.screens.active.cursor.pending_wrap = false;
@@ -2244,7 +2235,7 @@ pub fn print(self: *Terminal, c: u21) !void {
                     self.writeCell(0, .narrow);
                 }
                 try self.printWrap();
-                right_limit = self.scrolling_region.right + 1;
+                right_limit = self.printRightLimit();
             }
 
             self.printCell(c, .wide, charset);
@@ -2452,6 +2443,110 @@ fn writeCell(
     }
 }
 
+/// The column after the last one that print may write to on the
+/// cursor's row. A cursor right of the right margin prints up to the
+/// edge of the row, and a double width row (see `setLineSize`) ends
+/// halfway across the screen.
+inline fn printRightLimit(self: *const Terminal) usize {
+    const cursor = &self.screens.active.cursor;
+    const limit: usize = if (cursor.x > self.scrolling_region.right)
+        self.cols
+    else
+        self.scrolling_region.right + 1;
+    if (cursor.page_row.line_size == .single) {
+        @branchHint(.likely);
+        return limit;
+    }
+
+    // The cursor can't normally be right of the line width, but the
+    // limit must never be left of it for callers that subtract.
+    return @max(@min(limit, self.cursorLineWidth()), cursor.x + 1);
+}
+
+/// The number of columns that can be used on the cursor's row: all of
+/// them on a single width row, and the left half on a double width or
+/// double height row.
+pub fn cursorLineWidth(self: *const Terminal) size.CellCountInt {
+    return self.lineWidth(self.screens.active.cursor.page_row.line_size);
+}
+
+/// The number of columns that can be used on a row of the given size.
+pub fn lineWidth(self: *const Terminal, line_size: Row.LineSize) size.CellCountInt {
+    return switch (line_size) {
+        .single => self.cols,
+        .double_width,
+        .double_height_top,
+        .double_height_bottom,
+        => @max(self.cols / 2, 1),
+    };
+}
+
+/// Move the cursor left into the usable columns of its row if it's
+/// right of them, which can happen after moving onto a double width
+/// row. This doesn't change the pending wrap state.
+fn clampCursorToLine(self: *Terminal) void {
+    const screen: *Screen = self.screens.active;
+    if (screen.cursor.page_row.line_size == .single) {
+        @branchHint(.likely);
+        return;
+    }
+
+    const width = self.cursorLineWidth();
+    if (screen.cursor.x < width) return;
+    screen.cursorHorizontalAbsolute(width - 1);
+}
+
+/// Set the line size of the cursor's row: DECSWL (single width),
+/// DECDWL (double width) and DECDHL (double height, top or bottom
+/// half). A row that isn't single width shows its cells at twice
+/// their width, so only the left half of its columns can be used.
+///
+/// This always resets the pending wrap state. It's ignored while left
+/// and right margins are enabled (DECLRMM), as VT420 and later do.
+/// When the size changes, the row is no longer soft-wrapped, and on a
+/// double width row the right half of the row is erased and the
+/// cursor moved into the left half.
+pub fn setLineSize(self: *Terminal, line_size: Row.LineSize) void {
+    const screen: *Screen = self.screens.active;
+    screen.cursor.pending_wrap = false;
+    if (self.modes.get(.enable_left_and_right_margin)) return;
+
+    const row = screen.cursor.page_row;
+    if (row.line_size == line_size) return;
+
+    // A soft wrap can't continue through a row of a different size.
+    screen.cursorResetWrap();
+    row.line_size = line_size;
+    screen.cursorMarkDirty();
+    if (line_size == .single) return;
+
+    // Erase the columns that the row can no longer show. A wide
+    // character across the middle of the row is erased with its tail.
+    const width = self.lineWidth(line_size);
+    if (width < self.cols) {
+        const page = screen.cursor.page_pin.node.page();
+        const cells = page.getCells(row);
+        const start = if (cells[width - 1].wide == .wide) width - 1 else width;
+        screen.clearCells(page, row, cells[start..self.cols]);
+    }
+
+    self.clampCursorToLine();
+}
+
+/// Reset the line size of every row in the active area to single
+/// width. See `setLineSize`.
+pub fn resetLineSizes(self: *Terminal) void {
+    const screen: *Screen = self.screens.active;
+    var it = screen.pages.pageIterator(.right_down, .{ .active = .{} }, null);
+    while (it.next()) |chunk| {
+        for (chunk.rows()) |*row| {
+            if (row.line_size == .single) continue;
+            row.line_size = .single;
+            row.dirty = true;
+        }
+    }
+}
+
 fn printWrap(self: *Terminal) !void {
     // We only mark that we soft-wrapped if we're at the edge of our
     // full screen. We don't mark the row as wrapped if we're in the
@@ -2557,6 +2652,7 @@ pub fn cursorUp(self: *Terminal, count_req: usize) void {
 
     // We can safely intCast below because of the min/max clamping we did above.
     self.screens.active.cursorUp(@intCast(count));
+    self.clampCursorToLine();
 }
 
 /// Move the cursor down amount lines. If amount is greater than the maximum
@@ -2573,6 +2669,7 @@ pub fn cursorDown(self: *Terminal, count_req: usize) void {
         self.rows - self.screens.active.cursor.y - 1;
     const count = @min(max, @max(count_req, 1));
     self.screens.active.cursorDown(@intCast(count));
+    self.clampCursorToLine();
 }
 
 /// Move the cursor right amount columns. If amount is greater than the
@@ -2590,6 +2687,7 @@ pub fn cursorRight(self: *Terminal, count_req: usize) void {
         self.cols - self.screens.active.cursor.x - 1;
     const count = @min(max, @max(count_req, 1));
     self.screens.active.cursorRight(@intCast(count));
+    self.clampCursorToLine();
 }
 
 /// Move the cursor to the left amount cells. If amount is 0, adjust it to 1.
@@ -2752,6 +2850,7 @@ pub fn restoreCursor(self: *Terminal) void {
         @min(saved.x, self.cols - 1),
         @min(saved.y, self.rows - 1),
     );
+    self.clampCursorToLine();
 
     // Ensure our screen is consistent
     self.screens.active.assertIntegrity();
@@ -2968,7 +3067,8 @@ pub fn cursorIsAtPrompt(self: *Terminal) bool {
 /// Horizontal tab moves the cursor to the next tabstop, clearing
 /// the screen to the left the tabstop.
 pub fn horizontalTab(self: *Terminal) void {
-    while (self.screens.active.cursor.x < self.scrolling_region.right) {
+    const max = @min(self.scrolling_region.right, self.cursorLineWidth() - 1);
+    while (self.screens.active.cursor.x < max) {
         // Move the cursor right
         self.screens.active.cursorRight(1);
 
@@ -3069,6 +3169,7 @@ pub fn index(self: *Terminal) !void {
         // the screen.
         if (screen.cursor.y < self.rows - 1) {
             screen.cursorDown(1);
+            self.clampCursorToLine();
         }
 
         return;
@@ -3148,6 +3249,7 @@ pub fn index(self: *Terminal) !void {
     // Increase cursor by 1, maximum to bottom of scroll region
     if (screen.cursor.y < self.scrolling_region.bottom) {
         screen.cursorDown(1);
+        self.clampCursorToLine();
     }
 }
 
@@ -3301,12 +3403,14 @@ pub fn setCursorPos(self: *Terminal, row_req: usize, col_req: usize) void {
         } else {
             self.screens.active.cursorLeft(self.screens.active.cursor.x - x);
         }
+        self.clampCursorToLine();
 
         return;
     }
 
     // If everything changed we do an absolute change which is slightly slower
     self.screens.active.cursorAbsolute(x, y);
+    self.clampCursorToLine();
     // log.info("set cursor position: col={} row={}", .{ self.screens.active.cursor.x, self.screens.active.cursor.y });
 }
 
@@ -4653,6 +4757,17 @@ pub fn eraseDisplay(
         },
 
         .below => {
+            // Erasing a whole row resets its line size, as it does for
+            // the rows below. The row is whole if the cursor is at its
+            // start.
+            if (!protected and self.screens.active.cursor.x == 0) {
+                const row = self.screens.active.cursor.page_row;
+                if (row.line_size != .single) {
+                    row.line_size = .single;
+                    row.dirty = true;
+                }
+            }
+
             // All lines to the right (including the cursor)
             self.eraseLine(.right, protected_req);
 
@@ -13933,6 +14048,258 @@ test "Terminal: DECALN" {
         const str = try t.plainString(testing.allocator);
         defer testing.allocator.free(str);
         try testing.expectEqualStrings("EE\nEE", str);
+    }
+}
+
+fn testLineSize(t: *Terminal, y: size.CellCountInt) Row.LineSize {
+    const p = t.screens.active.pages.pin(.{ .active = .{ .y = y } }).?;
+    return p.rowAndCell().row.line_size;
+}
+
+fn testVt(t: *Terminal, input: []const u8) void {
+    var s = t.vtStream();
+    defer s.deinit();
+    s.nextSlice(input);
+}
+
+test "Terminal: line size escapes set the cursor row" {
+    const alloc = testing.allocator;
+    var t = try init(testing.io, alloc, .{ .cols = 10, .rows = 5 });
+    defer t.deinit(alloc);
+
+    testVt(&t, "\x1b#6A\r\n\x1b#3B\r\n\x1b#4C\r\n\x1b#5D");
+    try testing.expectEqual(Row.LineSize.double_width, testLineSize(&t, 0));
+    try testing.expectEqual(Row.LineSize.double_height_top, testLineSize(&t, 1));
+    try testing.expectEqual(Row.LineSize.double_height_bottom, testLineSize(&t, 2));
+    try testing.expectEqual(Row.LineSize.single, testLineSize(&t, 3));
+    try testing.expectEqual(Row.LineSize.single, testLineSize(&t, 4));
+
+    // DECBI is still ESC 6 without an intermediate.
+    testVt(&t, "\x1b[5;3H\x1b6");
+    try testing.expectEqual(@as(size.CellCountInt, 1), t.screens.active.cursor.x);
+}
+
+test "Terminal: double width row wraps at half the screen" {
+    const alloc = testing.allocator;
+    var t = try init(testing.io, alloc, .{ .cols = 10, .rows = 5 });
+    defer t.deinit(alloc);
+
+    // Both the batched and the per-codepoint print paths.
+    testVt(&t, "\x1b#6ABCDEFG\r\n\r\n\x1b#6\x1b[4hHIJKLMN");
+    {
+        const str = try t.plainString(alloc);
+        defer alloc.free(str);
+        try testing.expectEqualStrings("ABCDE\nFG\n\nHIJKL\nMN", str);
+    }
+
+    // The double width rows don't soft wrap, as they would lose their
+    // size on reflow.
+    const row = t.screens.active.pages.pin(.{ .active = .{ .y = 0 } }).?.rowAndCell().row;
+    try testing.expect(!row.wrap);
+    try testing.expectEqual(Row.LineSize.single, testLineSize(&t, 1));
+}
+
+test "Terminal: double width row wraps a wide character" {
+    const alloc = testing.allocator;
+    var t = try init(testing.io, alloc, .{ .cols = 10, .rows = 5 });
+    defer t.deinit(alloc);
+
+    testVt(&t, "\x1b#6ABCD\xe4\xb8\xad");
+    {
+        const str = try t.plainString(alloc);
+        defer alloc.free(str);
+        try testing.expectEqualStrings("ABCD\n\xe4\xb8\xad", str);
+    }
+}
+
+test "Terminal: setLineSize erases the right half and clamps the cursor" {
+    const alloc = testing.allocator;
+    var t = try init(testing.io, alloc, .{ .cols = 10, .rows = 5 });
+    defer t.deinit(alloc);
+
+    testVt(&t, "ABCDEFGH");
+    try testing.expectEqual(@as(size.CellCountInt, 8), t.screens.active.cursor.x);
+    t.setLineSize(.double_width);
+    try testing.expectEqual(@as(size.CellCountInt, 4), t.screens.active.cursor.x);
+    {
+        const str = try t.plainString(alloc);
+        defer alloc.free(str);
+        try testing.expectEqualStrings("ABCDE", str);
+    }
+
+    // Back to single width keeps the text and the cursor.
+    t.setLineSize(.single);
+    try testing.expectEqual(@as(size.CellCountInt, 4), t.screens.active.cursor.x);
+    try testing.expectEqual(Row.LineSize.single, testLineSize(&t, 0));
+}
+
+test "Terminal: setLineSize erases a wide character across the middle" {
+    const alloc = testing.allocator;
+    var t = try init(testing.io, alloc, .{ .cols = 10, .rows = 5 });
+    defer t.deinit(alloc);
+
+    testVt(&t, "ABCD\xe4\xb8\xadE\r");
+    t.setLineSize(.double_width);
+    {
+        const str = try t.plainString(alloc);
+        defer alloc.free(str);
+        try testing.expectEqualStrings("ABCD", str);
+    }
+}
+
+test "Terminal: setLineSize clears the row's soft wrap" {
+    const alloc = testing.allocator;
+    var t = try init(testing.io, alloc, .{ .cols = 5, .rows = 5 });
+    defer t.deinit(alloc);
+
+    testVt(&t, "ABCDEFG\x1b[1;1H\x1b#6");
+    const row0 = t.screens.active.pages.pin(.{ .active = .{ .y = 0 } }).?.rowAndCell().row;
+    const row1 = t.screens.active.pages.pin(.{ .active = .{ .y = 1 } }).?.rowAndCell().row;
+    try testing.expect(!row0.wrap);
+    try testing.expect(!row1.wrap_continuation);
+}
+
+test "Terminal: setLineSize is ignored with left and right margins" {
+    const alloc = testing.allocator;
+    var t = try init(testing.io, alloc, .{ .cols = 10, .rows = 5 });
+    defer t.deinit(alloc);
+
+    testVt(&t, "\x1b#6\r\n\x1b#3\x1b[?69h");
+    try testing.expectEqual(Row.LineSize.single, testLineSize(&t, 0));
+    try testing.expectEqual(Row.LineSize.single, testLineSize(&t, 1));
+    testVt(&t, "\x1b#6");
+    try testing.expectEqual(Row.LineSize.single, testLineSize(&t, 1));
+    testVt(&t, "\x1b[?69l\x1b#6");
+    try testing.expectEqual(Row.LineSize.double_width, testLineSize(&t, 1));
+}
+
+test "Terminal: cursor moves stay inside a double width row" {
+    const alloc = testing.allocator;
+    var t = try init(testing.io, alloc, .{ .cols = 10, .rows = 5 });
+    defer t.deinit(alloc);
+
+    testVt(&t, "\x1b#6");
+
+    // CUP, CHA and HPR
+    testVt(&t, "\x1b[1;9H");
+    try testing.expectEqual(@as(size.CellCountInt, 4), t.screens.active.cursor.x);
+    testVt(&t, "\x1b[1G\x1b[20a");
+    try testing.expectEqual(@as(size.CellCountInt, 4), t.screens.active.cursor.x);
+
+    // CUF
+    testVt(&t, "\x1b[1G\x1b[20C");
+    try testing.expectEqual(@as(size.CellCountInt, 4), t.screens.active.cursor.x);
+
+    // HT
+    testVt(&t, "\x1b[1G\t\t");
+    try testing.expectEqual(@as(size.CellCountInt, 4), t.screens.active.cursor.x);
+
+    // CUU and RI from the row below
+    testVt(&t, "\x1b[2;9H\x1b[A");
+    try testing.expectEqual(@as(size.CellCountInt, 4), t.screens.active.cursor.x);
+    testVt(&t, "\x1b[2;9H\x1bM");
+    try testing.expectEqual(@as(size.CellCountInt, 4), t.screens.active.cursor.x);
+
+    // CUD and IND from the row above
+    testVt(&t, "\x1b[2;9H\x1b#6\x1b[1;9H\x1b[B");
+    try testing.expectEqual(@as(size.CellCountInt, 1), t.screens.active.cursor.y);
+    try testing.expectEqual(@as(size.CellCountInt, 4), t.screens.active.cursor.x);
+    testVt(&t, "\x1b[1;9H\x1bD");
+    try testing.expectEqual(@as(size.CellCountInt, 4), t.screens.active.cursor.x);
+
+    // DECRC
+    testVt(&t, "\x1b[3;9H\x1b7\x1b[3;1H\x1b#6\x1b8");
+    try testing.expectEqual(@as(size.CellCountInt, 2), t.screens.active.cursor.y);
+    try testing.expectEqual(@as(size.CellCountInt, 4), t.screens.active.cursor.x);
+}
+
+test "Terminal: erasing rows resets their line size" {
+    const alloc = testing.allocator;
+    var t = try init(testing.io, alloc, .{ .cols = 10, .rows = 5 });
+    defer t.deinit(alloc);
+
+    testVt(&t, "\x1b#6A\r\n\x1b#6B\r\n\x1b#6C\r\n\x1b#6D\r\n\x1b#6E");
+
+    // ED 0 in the middle of a row keeps that row.
+    testVt(&t, "\x1b[4;2H\x1b[J");
+    try testing.expectEqual(Row.LineSize.double_width, testLineSize(&t, 3));
+    try testing.expectEqual(Row.LineSize.single, testLineSize(&t, 4));
+
+    // ED 0 at the start of a row resets it.
+    testVt(&t, "\x1b[3;1H\x1b[J");
+    try testing.expectEqual(Row.LineSize.single, testLineSize(&t, 2));
+
+    // ED 1 resets the rows above the cursor only.
+    testVt(&t, "\x1b[2;1H\x1b[1J");
+    try testing.expectEqual(Row.LineSize.single, testLineSize(&t, 0));
+    try testing.expectEqual(Row.LineSize.double_width, testLineSize(&t, 1));
+
+    // ED 2 resets all of them.
+    testVt(&t, "\x1b[2J");
+    try testing.expectEqual(Row.LineSize.single, testLineSize(&t, 1));
+}
+
+test "Terminal: line size moves with its row" {
+    const alloc = testing.allocator;
+    var t = try init(testing.io, alloc, .{ .cols = 10, .rows = 3 });
+    defer t.deinit(alloc);
+
+    // A scroll moves the row up and the new row is single width.
+    testVt(&t, "\x1b[3;1H\x1b#6A\n");
+    try testing.expectEqual(Row.LineSize.double_width, testLineSize(&t, 1));
+    try testing.expectEqual(Row.LineSize.single, testLineSize(&t, 2));
+
+    // IL moves it down and inserts a single width row.
+    testVt(&t, "\x1b[2;1H\x1b[L");
+    try testing.expectEqual(Row.LineSize.single, testLineSize(&t, 1));
+    try testing.expectEqual(Row.LineSize.double_width, testLineSize(&t, 2));
+
+    // DL moves it back.
+    testVt(&t, "\x1b[M");
+    try testing.expectEqual(Row.LineSize.double_width, testLineSize(&t, 1));
+
+    // DECALN and RIS reset all rows.
+    testVt(&t, "\x1b#8");
+    try testing.expectEqual(Row.LineSize.single, testLineSize(&t, 1));
+    testVt(&t, "\x1b[2;1H\x1b#3\x1bc");
+    try testing.expectEqual(Row.LineSize.single, testLineSize(&t, 1));
+}
+
+test "Terminal: line size survives a resize" {
+    const alloc = testing.allocator;
+    var t = try init(testing.io, alloc, .{ .cols = 10, .rows = 3 });
+    defer t.deinit(alloc);
+
+    testVt(&t, "\x1b#6AB\r\nCD");
+    try t.resize(alloc, .{ .cols = 20, .rows = 3 });
+    try testing.expectEqual(Row.LineSize.double_width, testLineSize(&t, 0));
+    try testing.expectEqual(Row.LineSize.single, testLineSize(&t, 1));
+    try t.resize(alloc, .{ .cols = 8, .rows = 3 });
+    try testing.expectEqual(Row.LineSize.double_width, testLineSize(&t, 0));
+    try testing.expectEqual(Row.LineSize.single, testLineSize(&t, 1));
+}
+
+test "Terminal: a double width row is cut, not rewrapped, when narrowed" {
+    const alloc = testing.allocator;
+    var t = try init(testing.io, alloc, .{ .cols = 10, .rows = 6 });
+    defer t.deinit(alloc);
+
+    testVt(&t, "\x1b#6ABCDE\r\n0123456789xy");
+    try t.resize(alloc, .{ .cols = 4, .rows = 6 });
+    {
+        const str = try t.plainString(testing.allocator);
+        defer testing.allocator.free(str);
+        try testing.expectEqualStrings("ABCD\n0123\n4567\n89xy", str);
+    }
+    try testing.expectEqual(Row.LineSize.double_width, testLineSize(&t, 0));
+    try testing.expectEqual(Row.LineSize.single, testLineSize(&t, 1));
+
+    // Widening again doesn't bring the cut text back.
+    try t.resize(alloc, .{ .cols = 10, .rows = 6 });
+    {
+        const str = try t.plainString(testing.allocator);
+        defer testing.allocator.free(str);
+        try testing.expectEqualStrings("ABCD\n0123456789\nxy", str);
     }
 }
 

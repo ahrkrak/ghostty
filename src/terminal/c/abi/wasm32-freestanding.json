@@ -3626,6 +3626,7 @@
         "SEMANTIC_PROMPT": 6,
         "KITTY_VIRTUAL_PLACEHOLDER": 7,
         "DIRTY": 8,
+        "LINE_SIZE": 9,
         "MAX_VALUE": 2147483647
       },
       "keys": {
@@ -3660,7 +3661,25 @@
         "DIRTY": {
           "direction": "out",
           "type": "bool"
+        },
+        "LINE_SIZE": {
+          "direction": "out",
+          "type": "GhosttyRowLineSize"
         }
+      }
+    },
+    "GhosttyRowLineSize": {
+      "kind": "enum",
+      "size": 4,
+      "align": 4,
+      "underlying": "i32",
+      "prefix": "GHOSTTY_ROW_LINE_SIZE_",
+      "values": {
+        "SINGLE": 0,
+        "DOUBLE_WIDTH": 1,
+        "DOUBLE_HEIGHT_TOP": 2,
+        "DOUBLE_HEIGHT_BOTTOM": 3,
+        "MAX_VALUE": 2147483647
       }
     },
     "GhosttyRowSemanticPrompt": {

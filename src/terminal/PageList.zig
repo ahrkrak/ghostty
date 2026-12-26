@@ -1818,6 +1818,24 @@ const ReflowCursor = struct {
             }
         }
 
+        // A row that isn't single width isn't rewrapped: it only shows
+        // half its columns, so splitting it would hide the text between.
+        // Like Windows Terminal, cut it at the new width instead, and
+        // keep any tracked pins on the cut cells within it.
+        if (src_row.line_size != .single and cols_len > self.page.size.cols) {
+            cols_len = self.page.size.cols;
+            if (row_has_pins) for (list.tracked_pins.keys()) |p| {
+                if (p.node == row.node and p.y == src_y and p.x >= cols_len) {
+                    p.x = cols_len - 1;
+                }
+            };
+            if (cursor_pin) |p| {
+                if (p.node == row.node and p.y == src_y and p.x >= cols_len) {
+                    p.x = cols_len - 1;
+                }
+            }
+        }
+
         // Defer processing of blank rows so that blank rows
         // at the end of the page list are never written.
         if (cols_len == 0) {
@@ -3062,6 +3080,7 @@ const ReflowCursor = struct {
 
     fn copyRowMetadata(self: *ReflowCursor, other: *const Row) void {
         self.page_row.semantic_prompt = other.semantic_prompt;
+        self.page_row.line_size = other.line_size;
     }
 };
 

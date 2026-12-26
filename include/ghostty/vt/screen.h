@@ -262,6 +262,31 @@ typedef enum GHOSTTY_ENUM_TYPED {
 } GhosttyRowSemanticPrompt;
 
 /**
+ * Row line size.
+ *
+ * The size of a row's text, as set by DECSWL, DECDWL and DECDHL. A row
+ * that isn't single width shows its cells at twice their width, so only
+ * the left half of its columns is used. A double height row shows the
+ * top or bottom half of text that is twice as tall.
+ *
+ * @ingroup screen
+ */
+typedef enum GHOSTTY_ENUM_TYPED {
+  /** Single width, single height (DECSWL). */
+  GHOSTTY_ROW_LINE_SIZE_SINGLE = 0,
+
+  /** Double width, single height (DECDWL). */
+  GHOSTTY_ROW_LINE_SIZE_DOUBLE_WIDTH = 1,
+
+  /** Double width, double height, top half (DECDHL). */
+  GHOSTTY_ROW_LINE_SIZE_DOUBLE_HEIGHT_TOP = 2,
+
+  /** Double width, double height, bottom half (DECDHL). */
+  GHOSTTY_ROW_LINE_SIZE_DOUBLE_HEIGHT_BOTTOM = 3,
+  GHOSTTY_ROW_LINE_SIZE_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
+} GhosttyRowLineSize;
+
+/**
  * Row data types.
  *
  * These values specify what type of data to extract from a row
@@ -328,6 +353,13 @@ typedef enum GHOSTTY_ENUM_TYPED {
    * Output type: bool *
    */
   GHOSTTY_ROW_DATA_DIRTY = 8,
+
+  /**
+   * The line size of this row.
+   *
+   * Output type: GhosttyRowLineSize *
+   */
+  GHOSTTY_ROW_DATA_LINE_SIZE = 9,
   GHOSTTY_ROW_DATA_MAX_VALUE = GHOSTTY_ENUM_MAX_VALUE,
 } GhosttyRowData;
 
